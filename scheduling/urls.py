@@ -42,6 +42,7 @@ urlpatterns = [
     path('timetable/runs/', views.timetable_list, name='timetable_list'),
     path('timetable/<int:pk>/', views.timetable_detail, name='timetable_detail'),
     path('timetable/<int:pk>/export/', views.export_timetable, name='export_timetable'),
+    path('timetable/<int:pk>/export.pdf/', views.export_timetable_pdf, name='export_timetable_pdf'),
     path('timetable/<int:pk>/publish/', views.publish_run, name='publish_run'),
     # API
     path('api/', include(router.urls)),

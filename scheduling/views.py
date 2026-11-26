@@ -1,9 +1,16 @@
+from io import BytesIO
+
 from django.db import IntegrityError
 from django.db.models import ProtectedError
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.contrib import messages
 from openpyxl import Workbook
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 from rest_framework import status, viewsets
 from rest_framework.decorators import action, api_view
 from rest_framework.response import Response
@@ -691,6 +698,153 @@ def export_timetable(request, pk):
     filename = (run.name or 'timetable').replace(' ', '_')
     response['Content-Disposition'] = f'attachment; filename="{filename}.xlsx"'
     wb.save(response)
+    return response
+
+
+def _pdf_text(value):
+    text = '' if value is None else str(value)
+    text = text.replace('\u2013', '-').replace('\u2014', '-').replace('\u00a0', ' ')
+    text = text.encode('latin-1', 'replace').decode('latin-1')
+    return text.replace('&', '&amp;').replace('<', '&lt;').replace('>', '&gt;')
+
+
+def _pdf_filename(run):
+    raw = (run.name or 'timetable').strip() or 'timetable'
+    safe = ''.join(ch if ch.isascii() and (ch.isalnum() or ch in '-_') else '_' for ch in raw)
+    return f"{safe.strip('_') or 'timetable'}.pdf"
+
+
+def _pdf_footer(canvas, doc):
+    canvas.saveState()
+    canvas.setFont('Helvetica', 8)
+    canvas.setFillColor(colors.HexColor('#5c6b7a'))
+    canvas.drawString(doc.leftMargin, 8 * mm, 'Automated Timetable')
+    canvas.drawRightString(
+        doc.pagesize[0] - doc.rightMargin,
+        8 * mm,
+        f'Page {doc.page}',
+    )
+    canvas.restoreState()
+
+
+def export_timetable_pdf(request, pk):
+    run = get_object_or_404(TimetableRun, pk=pk)
+    grid = _grid_for_run(run)
+    ink = colors.HexColor('#1a2332')
+    muted = colors.HexColor('#5c6b7a')
+    line = colors.HexColor('#d5dde6')
+    header_bg = colors.HexColor('#0a5555')
+    period_bg = colors.HexColor('#eef3f7')
+
+    title_style = ParagraphStyle(
+        'pdf-title',
+        fontName='Helvetica-Bold',
+        fontSize=16,
+        leading=20,
+        textColor=ink,
+    )
+    sub_style = ParagraphStyle(
+        'pdf-sub',
+        fontName='Helvetica',
+        fontSize=9,
+        leading=12,
+        textColor=muted,
+    )
+    header_style = ParagraphStyle(
+        'pdf-header',
+        fontName='Helvetica-Bold',
+        fontSize=8,
+        leading=10,
+        alignment=1,
+        textColor=colors.white,
+    )
+    period_style = ParagraphStyle(
+        'pdf-period',
+        fontName='Helvetica-Bold',
+        fontSize=8,
+        leading=10,
+        alignment=1,
+        textColor=ink,
+    )
+    cell_style = ParagraphStyle(
+        'pdf-cell',
+        fontName='Helvetica',
+        fontSize=8,
+        leading=10,
+        textColor=ink,
+    )
+
+    story = [
+        Paragraph(_pdf_text(run.name or 'Timetable'), title_style),
+        Spacer(1, 2 * mm),
+        Paragraph(
+            _pdf_text(
+                f'{run.hard_violations} hard violations · '
+                f'{run.soft_violations} soft violations · '
+                f'{len(grid["entries"])} classes'
+            ),
+            sub_style,
+        ),
+        Spacer(1, 4 * mm),
+    ]
+
+    header = [Paragraph('Period', header_style)]
+    header.extend(Paragraph(_pdf_text(day), header_style) for day in grid['days'])
+    rows = [header]
+    for period in grid['periods']:
+        when = grid['period_labels'].get(period, '').replace('\u2013', '-')
+        period_label = f'P{period}' if not when else f'P{period}<br/>{ _pdf_text(when) }'
+        row = [Paragraph(period_label, period_style)]
+        for day in grid['days']:
+            classes = grid['grid'][day][period]
+            if not classes:
+                row.append('')
+                continue
+            blocks = []
+            for entry in classes:
+                group = ''
+                if entry.student_group_id:
+                    group = f' · {_pdf_text(entry.student_group.name)}'
+                blocks.append(
+                    f'<font color="#0a5555"><b>{_pdf_text(entry.course.code)}</b></font><br/>'
+                    f'<font color="#5c6b7a" size="7">{_pdf_text(entry.lecturer.name)}<br/>'
+                    f'{_pdf_text(entry.room.name)}{group}</font>'
+                )
+            row.append(Paragraph('<br/><br/>'.join(blocks), cell_style))
+        rows.append(row)
+
+    page_width = landscape(A4)[0] - 28 * mm
+    period_width = 28 * mm
+    day_width = (page_width - period_width) / max(len(grid['days']), 1)
+    table = Table(rows, colWidths=[period_width, *([day_width] * len(grid['days']))], repeatRows=1)
+    table.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), header_bg),
+        ('BACKGROUND', (0, 1), (0, -1), period_bg),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.white),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('ALIGN', (0, 0), (0, -1), 'CENTER'),
+        ('GRID', (0, 0), (-1, -1), 0.4, line),
+        ('LEFTPADDING', (0, 0), (-1, -1), 4),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 4),
+        ('TOPPADDING', (0, 0), (-1, -1), 4),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
+        ('BACKGROUND', (1, 1), (-1, -1), colors.white),
+    ]))
+    story.append(table)
+
+    buffer = BytesIO()
+    doc = SimpleDocTemplate(
+        buffer,
+        pagesize=landscape(A4),
+        leftMargin=14 * mm,
+        rightMargin=14 * mm,
+        topMargin=12 * mm,
+        bottomMargin=14 * mm,
+        title=run.name or 'Timetable',
+    )
+    doc.build(story, onFirstPage=_pdf_footer, onLaterPages=_pdf_footer)
+    response = HttpResponse(buffer.getvalue(), content_type='application/pdf')
+    response['Content-Disposition'] = f'attachment; filename="{_pdf_filename(run)}"'
     return response
 
 

@@ -33,6 +33,7 @@
         <td>{{ r.created_at|date:"Y-m-d H:i" }}</td>
         <td class="text-end">
           <a class="btn btn-sm btn-outline-secondary" href="{% url 'export_timetable' r.pk %}">Excel</a>
+          <a class="btn btn-sm btn-outline-secondary" href="{% url 'export_timetable_pdf' r.pk %}">PDF</a>
         </td>
       </tr>
       {% empty %}
