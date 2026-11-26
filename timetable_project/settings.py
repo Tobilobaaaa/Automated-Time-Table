@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 
+import dj_database_url
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -96,12 +97,33 @@ TEMPLATES = [
 
 WSGI_APPLICATION = 'timetable_project.wsgi.application'
 
+# Local development uses a SQLite file. Hosts such as Render and Railway
+# replace the app disk on restart, so that file — and every record in it —
+# disappears. Set DATABASE_URL to a Postgres connection string in production.
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'db.sqlite3',
     }
 }
+
+_database_url = os.environ.get('DATABASE_URL', '').strip()
+if _database_url:
+    _scheme = _database_url.split(':', 1)[0].lower()
+    _is_postgres = _scheme in ('postgres', 'postgresql')
+    _on_private_network = any(
+        host in _database_url for host in ('railway.internal', 'localhost', '127.0.0.1')
+    )
+    DATABASES['default'] = dj_database_url.parse(
+        _database_url,
+        conn_max_age=600 if _is_postgres else 0,
+        conn_health_checks=_is_postgres,
+        ssl_require=(
+            _is_postgres
+            and not _on_private_network
+            and 'sslmode=' not in _database_url
+        ),
+    )
 
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},

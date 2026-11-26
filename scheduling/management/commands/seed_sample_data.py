@@ -1,8 +1,15 @@
 """
-Seed a realistic Computer Science departmental dataset for testing.
+Load the built-in Computer Science departmental dataset.
 
 Usage:
     python manage.py seed_sample_data
+    python manage.py seed_sample_data --reset
+
+On an empty database this creates the lecturers, rooms, groups, slots,
+courses, and availability preferences that production should start with.
+If those records already exist, the command leaves them alone so a later
+deploy does not wipe anything entered on the live site. Pass --reset to
+replace them.
 """
 
 from datetime import time
@@ -22,12 +29,32 @@ from scheduling.models import (
 
 
 class Command(BaseCommand):
-    help = 'Load sample lecturers, rooms, groups, slots, courses and preferences.'
+    help = 'Load the built-in lecturers, rooms, groups, slots, courses, and preferences.'
+
+    def add_arguments(self, parser):
+        parser.add_argument(
+            '--reset',
+            action='store_true',
+            help='Replace existing scheduling data with the built-in dataset.',
+        )
 
     @transaction.atomic
     def handle(self, *args, **options):
-        if Course.objects.exists():
-            self.stdout.write(self.style.WARNING('Data already present — clearing scheduling tables…'))
+        has_data = any([
+            Lecturer.objects.exists(),
+            Room.objects.exists(),
+            StudentGroup.objects.exists(),
+            TimeSlot.objects.exists(),
+            Course.objects.exists(),
+        ])
+        if has_data and not options['reset']:
+            self.stdout.write(self.style.WARNING(
+                'Scheduling data already present — leaving it unchanged.'
+            ))
+            return
+
+        if has_data:
+            self.stdout.write(self.style.WARNING('Replacing existing scheduling data…'))
             Course.objects.all().delete()
             LecturerAvailability.objects.all().delete()
             TimeSlot.objects.all().delete()
